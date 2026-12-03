@@ -25,6 +25,7 @@ import { DiceTray } from './components/DiceTray';
 import { GameOverModal } from './components/GameOverModal';
 import { LlmSettingsModal } from './components/LlmSettingsModal';
 import { LobbyModal } from './components/LobbyModal';
+import { PwaUpdateToast } from './components/PwaUpdateToast';
 import { Scorecard, type FocusedCell } from './components/Scorecard';
 import { SeedBar } from './components/SeedBar';
 import { ShortcutsModal } from './components/ShortcutsModal';
@@ -726,6 +727,8 @@ export function App() {
           }}
         />
       )}
+
+      <PwaUpdateToast />
 
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {announcement}

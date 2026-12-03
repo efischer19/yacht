@@ -1,0 +1,82 @@
+name: Deploy
+
+# Builds the static PWA bundle and publishes it to S3 behind CloudFront (ADR-001).
+# Runs on push to main and by hand. Stays dormant until the repo variables below are set.
+# Setup guide: docs/deployment.md
+#   vars.AWS_ROLE_ARN, vars.S3_BUCKET_NAME, vars.CLOUDFRONT_DISTRIBUTION_ID,
+#   vars.SITE_DOMAIN (e.g. yacht.eric-fischer.codes), vars.AWS_REGION (optional)
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: vars.AWS_ROLE_ARN != '' && vars.S3_BUCKET_NAME != '' && vars.CLOUDFRONT_DISTRIBUTION_ID != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run test:coverage
+      - run: npm run build
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-session-name: yacht-deploy-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Upload hashed assets (immutable cache)
+        env:
+          BUCKET: ${{ vars.S3_BUCKET_NAME }}
+        run: |
+          aws s3 sync dist/ "s3://$BUCKET/" --delete \
+            --exclude "index.html" \
+            --exclude "sw.js" \
+            --exclude "registerSW.js" \
+            --exclude "manifest.webmanifest" \
+            --exclude "workbox-*.js" \
+            --exclude "*.map" \
+            --cache-control "public, max-age=31536000, immutable"
+
+      - name: Upload entry points and service worker (always revalidated)
+        env:
+          BUCKET: ${{ vars.S3_BUCKET_NAME }}
+        run: |
+          for f in index.html sw.js registerSW.js manifest.webmanifest; do
+            [ -f "dist/$f" ] || continue
+            aws s3 cp "dist/$f" "s3://$BUCKET/$f" --cache-control "no-cache"
+          done
+          for f in dist/workbox-*.js; do
+            [ -f "$f" ] || continue
+            base=$(basename "$f")
+            aws s3 cp "$f" "s3://$BUCKET/$base" --cache-control "public, max-age=31536000, immutable"
+          done
+
+      - name: Invalidate CloudFront
+        run: |
+          aws cloudfront create-invalidation \
+            --distribution-id "${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}" \
+            --paths "/index.html" "/sw.js" "/manifest.webmanifest" "/" \
+            --query 'Invalidation.Id' --output text
+
+      - name: Smoke test
+        if: vars.SITE_DOMAIN != ''
+        run: |
+          status=$(curl -s -o /dev/null -w "%{http_code}" "https://${{ vars.SITE_DOMAIN }}/")
+          echo "HTTP $status"
+          test "$status" = 200

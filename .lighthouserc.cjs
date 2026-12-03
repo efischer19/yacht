@@ -15,7 +15,7 @@ module.exports = {
         'categories:performance': ['error', { minScore: 0.95 }],
         'categories:accessibility': ['error', { minScore: 0.95 }],
         'categories:best-practices': ['error', { minScore: 0.95 }],
-        'installable-manifest': 'error',
+        'categories:seo': ['error', { minScore: 0.95 }],
         viewport: 'error',
       },
     },

@@ -19,6 +19,8 @@ import {
 } from './engine';
 import { CustomRulesetModal } from './components/CustomRulesetModal';
 import { DiceTray } from './components/DiceTray';
+import { GameOverModal } from './components/GameOverModal';
+import { LobbyModal } from './components/LobbyModal';
 import { Scorecard, type FocusedCell } from './components/Scorecard';
 import { SeedBar } from './components/SeedBar';
 import {
@@ -30,7 +32,12 @@ import {
   type SavedGameSnapshot,
   type ThemePreference,
 } from './hooks/usePersistence';
-import { createDefaultSoloSeat, type SeatConfig, type TurnLogEntry } from './types/seats';
+import {
+  createDefaultSoloSeat,
+  downgradeIncompatibleEvSeats,
+  type SeatConfig,
+  type TurnLogEntry,
+} from './types/seats';
 import { parseUrlParams, syncUrlParams } from './utils/urlSync';
 
 function buildInitialGame(): {
@@ -52,6 +59,19 @@ function buildInitialGame(): {
   };
 }
 
+function controllerBadgeLabel(seat: SeatConfig): string {
+  switch (seat.controller.type) {
+    case 'human':
+      return 'Human';
+    case 'cpu-greedy':
+      return 'Greedy CPU';
+    case 'cpu-ev':
+      return 'EV CPU';
+    case 'cpu-llm':
+      return 'LLM CPU';
+  }
+}
+
 export function App() {
   const [initial] = useState(buildInitialGame);
   const [game, setGame] = useState<GameState>(initial.game);
@@ -60,7 +80,10 @@ export function App() {
   const [pendingResume, setPendingResume] = useState<SavedGameSnapshot | null>(
     initial.pendingResume,
   );
+  const [lobbyOpen, setLobbyOpen] = useState(false);
   const [customModalOpen, setCustomModalOpen] = useState(false);
+  const [gameOverDismissed, setGameOverDismissed] = useState(false);
+  const [downgradeBanner, setDowngradeBanner] = useState<string | null>(null);
   const [rollSequence, setRollSequence] = useState(0);
   const [focusedCell, setFocusedCell] = useState<FocusedCell | null>(null);
   const [announcement, setAnnouncement] = useState('');
@@ -113,23 +136,43 @@ export function App() {
   const legalCells = useMemo(() => getLegalScoreCells(game, ruleset), [game, ruleset]);
 
   const startFreshGame = useCallback(
-    (nextRuleset: RulesetConfig, nextSeed: string, nextFairness: FairnessMode = game.fairness) => {
+    (
+      nextRuleset: RulesetConfig,
+      nextSeed: string,
+      nextSeats: readonly SeatConfig[] = seats,
+      nextFairness: FairnessMode = game.fairness,
+    ) => {
+      const { seats: compatibleSeats, downgradedNames } = downgradeIncompatibleEvSeats(
+        nextSeats,
+        nextRuleset.isStandard,
+      );
       setPendingResume(null);
+      setGameOverDismissed(false);
       clearSavedGame();
+      setSeats(compatibleSeats);
       setGame(
         createGame({
           seed: nextSeed,
           ruleset: nextRuleset,
-          playerCount: seats.length,
+          playerCount: compatibleSeats.length,
           fairness: nextFairness,
         }),
       );
       setTurnLog([]);
       setFocusedCell(null);
       setRollSequence(0);
-      setAnnouncement(`Started new ${nextRuleset.name} game with seed ${nextSeed}.`);
+      if (downgradedNames.length > 0) {
+        setDowngradeBanner(
+          `EV-Heuristic CPU disabled for ${nextRuleset.name}: switched ${downgradedNames.join(', ')} to Greedy CPU.`,
+        );
+      } else {
+        setDowngradeBanner(null);
+      }
+      setAnnouncement(
+        `Started new ${nextRuleset.name} game (${compatibleSeats.length} ${compatibleSeats.length === 1 ? 'player' : 'players'}) with seed ${nextSeed}.`,
+      );
     },
-    [game.fairness, seats.length],
+    [game.fairness, seats],
   );
 
   const handleRoll = useCallback(() => {
@@ -170,7 +213,16 @@ export function App() {
           result.entry.multiYachtBonusAwarded > 0
             ? ` (+${result.entry.multiYachtBonusAwarded} bonus)`
             : '';
-        setAnnouncement(`${activeSeat.name} scored ${result.entry.score} in ${label}${bonusNote}.`);
+        const nextSeat = seats[result.state.currentPlayerIndex];
+        const handoff =
+          result.state.status === 'finished'
+            ? ' Game complete!'
+            : seats.length > 1 && nextSeat
+              ? ` Next up: ${nextSeat.name}.`
+              : '';
+        setAnnouncement(
+          `${activeSeat.name} scored ${result.entry.score} in ${label}${bonusNote}.${handoff}`,
+        );
         setTurnLog((log) => [
           {
             id: `${Date.now()}-${log.length}`,
@@ -186,7 +238,7 @@ export function App() {
         return result.state;
       });
     },
-    [ruleset, activeSeat.name],
+    [ruleset, activeSeat.name, seats],
   );
 
   const handleResumeSaved = () => {
@@ -195,6 +247,7 @@ export function App() {
     setSeats([...pendingResume.seats]);
     setTurnLog([...pendingResume.turnLog]);
     setPendingResume(null);
+    setGameOverDismissed(false);
     setAnnouncement('Resumed saved game.');
   };
 
@@ -207,7 +260,11 @@ export function App() {
     setTheme((prev) => (prev === 'system' ? 'light' : prev === 'light' ? 'dark' : 'system'));
   };
 
-  const soloTotal = computePlayerTotals(game.scorecards[0]!, ruleset);
+  const activeTotals = computePlayerTotals(
+    game.scorecards[game.currentPlayerIndex] ?? game.scorecards[0]!,
+    ruleset,
+  );
+  const totalRounds = ruleset.categories.length * ruleset.columns.length;
 
   return (
     <div className="app-shell">
@@ -215,9 +272,22 @@ export function App() {
         <div className="brand">
           <h1 className="brand-title">Yacht</h1>
           <span className="brand-tag">{ruleset.name}</span>
+          {seats.length > 1 && (
+            <span className="brand-tag">
+              {seats.length} seats · {game.fairness === 'shared' ? 'Shared Stream' : 'Independent'}
+            </span>
+          )}
         </div>
 
         <div className="top-actions">
+          <button
+            type="button"
+            className="btn-primary btn-sm"
+            data-testid="open-lobby-btn"
+            onClick={() => setLobbyOpen(true)}
+          >
+            Players &amp; Setup ({seats.length})
+          </button>
           <button
             type="button"
             className="btn-ghost btn-sm"
@@ -265,6 +335,20 @@ export function App() {
         </aside>
       )}
 
+      {downgradeBanner && (
+        <div className="inline-notice" role="status" data-testid="app-ev-downgrade-banner">
+          <span>{downgradeBanner}</span>
+          <button
+            type="button"
+            className="btn-ghost btn-sm"
+            onClick={() => setDowngradeBanner(null)}
+            aria-label="Dismiss notice"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       <SeedBar
         seed={game.seed}
         ruleset={ruleset}
@@ -278,15 +362,32 @@ export function App() {
 
       <main className="table-layout">
         <div className="active-banner" data-testid="active-turn-banner">
-          <span className="turn-title">
-            {game.status === 'finished'
-              ? `Game Complete — Final Score: ${soloTotal.grandTotal}`
-              : `${activeSeat.name}'s Turn`}
-          </span>
-          <span className="turn-progress">
-            Round {Math.min(game.roundIndex + 1, ruleset.categories.length * ruleset.columns.length)}{' '}
-            of {ruleset.categories.length * ruleset.columns.length}
-          </span>
+          <div className="turn-title-group">
+            <span className="turn-title">
+              {game.status === 'finished'
+                ? seats.length === 1
+                  ? `Game Complete — Final Score: ${activeTotals.grandTotal}`
+                  : 'Game Complete'
+                : `${activeSeat.name}'s Turn`}
+            </span>
+            {game.status === 'playing' && (
+              <span className="turn-controller-pill">{controllerBadgeLabel(activeSeat)}</span>
+            )}
+          </div>
+          <div className="turn-right-group">
+            <span className="turn-progress">
+              Round {Math.min(game.roundIndex + 1, totalRounds)} of {totalRounds}
+            </span>
+            {game.status === 'finished' && (
+              <button
+                type="button"
+                className="btn-primary btn-sm"
+                onClick={() => setGameOverDismissed(false)}
+              >
+                View Results
+              </button>
+            )}
+          </div>
         </div>
 
         <DiceTray
@@ -319,15 +420,52 @@ export function App() {
         />
       </main>
 
-      <CustomRulesetModal
-        open={customModalOpen}
-        currentRuleset={ruleset}
-        onClose={() => setCustomModalOpen(false)}
-        onApply={(customConfig) => {
-          setCustomModalOpen(false);
-          startFreshGame(customConfig, game.seed);
-        }}
-      />
+      {lobbyOpen && (
+        <LobbyModal
+          open
+          currentRuleset={ruleset}
+          currentSeats={seats}
+          currentSeed={game.seed}
+          currentFairness={game.fairness}
+          llmProfiles={[]}
+          onClose={() => setLobbyOpen(false)}
+          onOpenCustomRuleset={() => setCustomModalOpen(true)}
+          onStartGame={({ ruleset: nextR, seats: nextS, seed: nextSeed, fairness: nextF }) => {
+            setLobbyOpen(false);
+            startFreshGame(nextR, nextSeed, nextS, nextF);
+          }}
+        />
+      )}
+
+      {customModalOpen && (
+        <CustomRulesetModal
+          open
+          currentRuleset={ruleset}
+          onClose={() => setCustomModalOpen(false)}
+          onApply={(customConfig) => {
+            setCustomModalOpen(false);
+            startFreshGame(customConfig, game.seed);
+          }}
+        />
+      )}
+
+      {game.status === 'finished' && !gameOverDismissed && (
+        <GameOverModal
+          open
+          game={game}
+          config={ruleset}
+          seats={seats}
+          onClose={() => setGameOverDismissed(true)}
+          onRematchSameSeed={() => startFreshGame(ruleset, game.seed, seats, game.fairness)}
+          onNewGameRandomSeed={() =>
+            startFreshGame(ruleset, generateRandomSeed(), seats, game.fairness)
+          }
+          onOpenLobby={() => {
+            setGameOverDismissed(true);
+            setLobbyOpen(true);
+          }}
+        />
+      )}
 
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {announcement}

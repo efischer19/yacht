@@ -23,3 +23,16 @@ The scorecard game rules, presets, multi-column rules, Joker/Multi-Yacht bonuses
 ## Notes
 
 - `CategoryDef.description` serves both UI tooltips and LLM prompt serialization.
+- Added `RulesetSpec` (`dehydrateRuleset` / `hydrateRuleset`) so rulesets survive JSON serialization (`localStorage`) and structured cloning (`postMessage` to Web Workers) without dropping evaluator functions.
+
+Resolved: 2026-12-02, local `main`: Pure `src/engine/` rules engine, all 4 built-in presets, custom builder, multi-column, Joker/Multi-Yacht, banked rolls, and 100% coverage.
+
+## For the reviewer
+
+- **What:** `src/engine/rulesets.ts`, `src/engine/presets.ts`, `src/engine/game.ts`, and comprehensive Vitest suites (`rulesets.test.ts`, `game.test.ts`).
+- **Check:** `src/engine/game.ts:191-265` (multi-column + Joker placement + Multi-Yacht bonus rules), `src/engine/game.ts:285-355` (banked rolls + shared/independent turn handoff), `src/engine/rulesets.ts:160-425` (category catalog).
+- **Tested:** `npm run typecheck`, `npm run lint`, `npm run test:coverage` (25 passing; 100% stmts/branch/funcs/lines across all of `src/engine/`), `npm run build`.
+- **On merge:** Local-only; ready for UI, Worker CPUs, and LLM adapters.
+- **Left:** Solo UI & persistence (`solo-ui-and-persistence`).
+- Manual: none
+

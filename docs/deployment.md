@@ -12,8 +12,8 @@
    - Viewer protocol policy: Redirect HTTP to HTTPS.
    - Alternate domain name (CNAME): `yacht.eric-fischer.codes`.
    - Response headers policy: Standard security headers (`X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, HSTS).
-4. **Route53 DNS:** Add an `A` (and `AAAA`) Alias record for `yacht.eric-fischer.codes` pointing to the CloudFront distribution.
-5. **GitHub OIDC IAM Role:** Allow `repo:efischer19/yacht:ref:refs/heads/main` to assume a role with:
+4. **DNS:** Add a DNS-only `CNAME` (Cloudflare) or `A`/`AAAA` Alias (Route53) record for `yacht.eric-fischer.codes` pointing to the CloudFront distribution.
+5. **GitHub OIDC IAM Role:** Allow this repository's `main` branch to assume a role via GitHub's OIDC provider (`token.actions.githubusercontent.com`, `aud: sts.amazonaws.com`). Note: if your GitHub account uses immutable OIDC subjects, set `token.actions.githubusercontent.com:sub` to `repo:<owner>@<owner_id>/<repo>@<repo_id>:ref:refs/heads/main` (you can check IDs with `gh api repos/efischer19/yacht --jq '{owner_id: .owner.id, repo_id: .id}'`). Grant the role:
    - `s3:ListBucket`, `s3:PutObject`, `s3:DeleteObject` on the target bucket
    - `cloudfront:CreateInvalidation` on the target distribution
 

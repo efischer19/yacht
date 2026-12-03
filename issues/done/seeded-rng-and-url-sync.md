@@ -21,3 +21,16 @@ Players should be able to share exact games by link (`?seed=...&rules=...`), res
 ## Notes
 
 - Keep `rng.ts` in `src/engine/` with 100% unit test coverage and zero DOM globals.
+- Implemented slot-aligned per-round draws (`rollDiceSlotAligned`) so Shared Dice Stream keeps unheld dice slots identical across players even when players hold different indices.
+
+Resolved: 2026-12-02, local `main`: `cyrb128` + serializable `mulberry32`, fairness stream helpers, daily/slug seeds, and `?seed=&rules=&fairness=` URL sync.
+
+## For the reviewer
+
+- **What:** `src/engine/rng.ts` (zero-dep `cyrb128`, pure step `mulberry32`, slot-aligned rolls, daily & 2-word nautical slug seeds, fairness derivations, `isValidRngState`) and `src/utils/urlSync.ts`.
+- **Check:** `src/engine/rng.ts:44-87` (serializable PRNG + slot-aligned roll logic) and `src/utils/urlSync.ts:29-56`.
+- **Tested:** `npm run typecheck`, `npm run lint`, `npm run test:coverage` (12 passing; 100% stmts/branch/funcs/lines on `src/engine/rng.ts`), `npm run build`.
+- **On merge:** Local-only; ready for `rules-engine-and-presets` and UI integration.
+- **Left:** Pure rules engine (`rules-engine-and-presets`).
+- Manual: none
+

@@ -18,13 +18,16 @@ import {
   type RulesetConfig,
   type RulesetId,
 } from './engine';
+import { createLlmOpponentAgent } from './ai/llmAdapter';
 import { createWorkerCpuAgent, type CpuSpeed } from './ai/workerClient';
 import { CustomRulesetModal } from './components/CustomRulesetModal';
 import { DiceTray } from './components/DiceTray';
 import { GameOverModal } from './components/GameOverModal';
+import { LlmSettingsModal } from './components/LlmSettingsModal';
 import { LobbyModal } from './components/LobbyModal';
 import { Scorecard, type FocusedCell } from './components/Scorecard';
 import { SeedBar } from './components/SeedBar';
+import { TurnLog } from './components/TurnLog';
 import {
   clearSavedGame,
   loadSavedGame,
@@ -34,6 +37,7 @@ import {
   type SavedGameSnapshot,
   type ThemePreference,
 } from './hooks/usePersistence';
+import { loadLlmProfiles, saveLlmProfiles, type LlmProfile } from './types/llm';
 import {
   createDefaultSoloSeat,
   downgradeIncompatibleEvSeats,
@@ -84,6 +88,9 @@ export function App() {
   );
   const [lobbyOpen, setLobbyOpen] = useState(false);
   const [customModalOpen, setCustomModalOpen] = useState(false);
+  const [llmModalOpen, setLlmModalOpen] = useState(false);
+  const [llmProfiles, setLlmProfiles] = useState<LlmProfile[]>(() => loadLlmProfiles());
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [gameOverDismissed, setGameOverDismissed] = useState(false);
   const [downgradeBanner, setDowngradeBanner] = useState<string | null>(null);
   const [rollSequence, setRollSequence] = useState(0);
@@ -250,14 +257,31 @@ export function App() {
     [ruleset, activeSeat.name, seats],
   );
 
+  const showToast = useCallback((message: string) => {
+    setToastMessage(message);
+    setAnnouncement(message);
+  }, []);
+
+  useEffect(() => {
+    if (!toastMessage) return;
+    const timer = window.setTimeout(() => setToastMessage(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [toastMessage]);
+
+  const handleSaveLlmProfiles = useCallback((nextProfiles: LlmProfile[]) => {
+    setLlmProfiles(nextProfiles);
+    saveLlmProfiles(nextProfiles);
+  }, []);
+
   const isAiActive =
     game.status === 'playing' &&
     !isHumanTurn &&
     !lobbyOpen &&
     !customModalOpen &&
+    !llmModalOpen &&
     pendingResume === null;
 
-  // Automated CPU turn execution loop (Worker Greedy & EV; LLM placeholder falls back to Greedy until Issue 7)
+  // Automated CPU & BYO LLM turn execution loop
   useEffect(() => {
     if (!isAiActive) {
       return;
@@ -288,13 +312,54 @@ export function App() {
           return;
         }
 
-        const mode: 'greedy' | 'ev' =
-          activeSeat.controller.type === 'cpu-ev' && ruleset.isStandard ? 'ev' : 'greedy';
-        const agent = createWorkerCpuAgent(mode, () => cpuSpeedRef.current);
+        const seatController = activeSeat.controller;
+        const agent =
+          seatController.type === 'cpu-llm'
+            ? createLlmOpponentAgent({
+                profile: llmProfiles.find((p) => p.id === seatController.profileId),
+                seatName: activeSeat.name,
+                persona: seatController.persona,
+                onFallback: (reason) => {
+                  const toastText = `[${activeSeat.name}] LLM fallback used`;
+                  showToast(toastText);
+                  setTurnLog((log) => [
+                    {
+                      id: `fb-${Date.now()}-${log.length}`,
+                      seatIndex: game.currentPlayerIndex,
+                      seatName: activeSeat.name,
+                      kind: 'fallback',
+                      message: `LLM fallback used (${reason})`,
+                      timestamp: Date.now(),
+                    },
+                    ...log.slice(0, 49),
+                  ]);
+                },
+              })
+            : createWorkerCpuAgent(
+                seatController.type === 'cpu-ev' && ruleset.isStandard ? 'ev' : 'greedy',
+                () => cpuSpeedRef.current,
+              );
+
         const decision = await agent.chooseAction(game, game.currentPlayerIndex, signal);
         if (cancelled || signal.aborted) return;
 
         if (decision.action === 'reroll') {
+          if (decision.commentary) {
+            const commentary = decision.commentary;
+            setAnnouncement(`${activeSeat.name}: "${commentary}"`);
+            setTurnLog((log) => [
+              {
+                id: `roll-${Date.now()}-${log.length}`,
+                seatIndex: game.currentPlayerIndex,
+                seatName: activeSeat.name,
+                kind: 'roll',
+                message: 'Rerolling unheld dice',
+                commentary,
+                timestamp: Date.now(),
+              },
+              ...log.slice(0, 49),
+            ]);
+          }
           setGame((prev) => setHoldMask(prev, decision.holdMask, ruleset));
           const holdBeat = cpuSpeedRef.current === 'fast' ? 40 : 220;
           await new Promise<void>((resolve, reject) => {
@@ -325,7 +390,7 @@ export function App() {
       cancelled = true;
       controller.abort();
     };
-  }, [game, ruleset, activeSeat, isAiActive, handleRoll, handleScore]);
+  }, [game, ruleset, activeSeat, llmProfiles, isAiActive, handleRoll, handleScore, showToast]);
 
   const handleResumeSaved = () => {
     if (!pendingResume) return;
@@ -373,6 +438,14 @@ export function App() {
             onClick={() => setLobbyOpen(true)}
           >
             Players &amp; Setup ({seats.length})
+          </button>
+          <button
+            type="button"
+            className="btn-ghost btn-sm"
+            data-testid="open-llm-settings-btn"
+            onClick={() => setLlmModalOpen(true)}
+          >
+            LLM Settings{llmProfiles.length > 0 ? ` (${llmProfiles.length})` : ''}
           </button>
           <button
             type="button"
@@ -514,7 +587,23 @@ export function App() {
           onFocusCell={setFocusedCell}
           onScore={handleScore}
         />
+
+        <TurnLog entries={turnLog} />
       </main>
+
+      {toastMessage && (
+        <div className="toast-banner" role="status" data-testid="fallback-toast">
+          <span>{toastMessage}</span>
+          <button
+            type="button"
+            className="btn-ghost btn-sm"
+            onClick={() => setToastMessage(null)}
+            aria-label="Dismiss notification"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {lobbyOpen && (
         <LobbyModal
@@ -523,13 +612,23 @@ export function App() {
           currentSeats={seats}
           currentSeed={game.seed}
           currentFairness={game.fairness}
-          llmProfiles={[]}
+          llmProfiles={llmProfiles.map((p) => ({ id: p.id, name: p.name }))}
           onClose={() => setLobbyOpen(false)}
           onOpenCustomRuleset={() => setCustomModalOpen(true)}
+          onOpenLlmSettings={() => setLlmModalOpen(true)}
           onStartGame={({ ruleset: nextR, seats: nextS, seed: nextSeed, fairness: nextF }) => {
             setLobbyOpen(false);
             startFreshGame(nextR, nextSeed, nextS, nextF);
           }}
+        />
+      )}
+
+      {llmModalOpen && (
+        <LlmSettingsModal
+          open
+          profiles={llmProfiles}
+          onClose={() => setLlmModalOpen(false)}
+          onSaveProfiles={handleSaveLlmProfiles}
         />
       )}
 

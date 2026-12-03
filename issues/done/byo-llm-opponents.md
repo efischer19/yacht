@@ -25,3 +25,16 @@ Players should be able to seat local or cloud LLM opponents (Chrome Built-in Pro
 ## Notes
 
 - Never send stored API keys anywhere except the user's explicitly configured endpoint.
+- `window.LanguageModel` runs strictly on the main thread with a dynamic `responseConstraint` JSON schema matching the currently legal moves and remaining rolls.
+
+Resolved: 2026-12-02, local `main`: BYO LLM profiles (`localStorage`), Chrome Prompt API & OpenAI-compat adapters, retry + greedy fallback pipeline, TurnLog & commentary bubble, and mocked Vitest suite.
+
+## For the reviewer
+
+- **What:** `src/types/llm.ts`, `src/ai/llmAdapter.ts`, `src/ai/llmAdapter.test.ts`, `src/components/LlmSettingsModal.tsx`, `src/components/TurnLog.tsx`, and fallback toast + LLM wiring in `src/App.tsx`.
+- **Check:** `src/ai/llmAdapter.ts:265-350` (single error-feedback retry + `cpu-greedy` fallback + clean `AbortSignal` propagation), `src/ai/llmAdapter.ts:55-99` (`responseConstraint` JSON Schema builder), `src/components/LlmSettingsModal.tsx:97-130` (Test Connection & CORS hints).
+- **Tested:** `npm run typecheck`, `npm run lint`, `npm run test:coverage` (45 passing; 10 mocked LLM tests covering valid JSON, malformed JSON retry, illegal category fallback, network fallback, Chrome Prompt API, and `AbortSignal`), `npm run build`.
+- **On merge:** Local-only; M3 is complete.
+- **Left:** Keyboard controls, accessibility audit & Playwright E2E (`keyboard-a11y-and-polish`).
+- Manual: none
+

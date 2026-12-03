@@ -1039,3 +1039,56 @@ kbd {
   font-size: 0.88rem;
   font-weight: 600;
 }
+
+/* Skip link & Shortcuts modal */
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0.5rem;
+  z-index: 100;
+  padding: 0.5rem 0.9rem;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--text-on-accent);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.skip-link:focus {
+  left: 0.5rem;
+}
+
+.shortcuts-list {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-alt);
+}
+
+.shortcut-row dt {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.shortcut-row dt kbd {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.shortcut-row dd {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--text-secondary);
+  text-align: right;
+}

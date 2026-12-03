@@ -27,7 +27,9 @@ import { LlmSettingsModal } from './components/LlmSettingsModal';
 import { LobbyModal } from './components/LobbyModal';
 import { Scorecard, type FocusedCell } from './components/Scorecard';
 import { SeedBar } from './components/SeedBar';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { TurnLog } from './components/TurnLog';
+import { useKeyboardControls } from './hooks/useKeyboardControls';
 import {
   clearSavedGame,
   loadSavedGame,
@@ -89,12 +91,14 @@ export function App() {
   const [lobbyOpen, setLobbyOpen] = useState(false);
   const [customModalOpen, setCustomModalOpen] = useState(false);
   const [llmModalOpen, setLlmModalOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [llmProfiles, setLlmProfiles] = useState<LlmProfile[]>(() => loadLlmProfiles());
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [gameOverDismissed, setGameOverDismissed] = useState(false);
   const [downgradeBanner, setDowngradeBanner] = useState<string | null>(null);
   const [rollSequence, setRollSequence] = useState(0);
   const [focusedCell, setFocusedCell] = useState<FocusedCell | null>(null);
+  const [pendingCpuHold, setPendingCpuHold] = useState<readonly boolean[] | null>(null);
   const [announcement, setAnnouncement] = useState('');
   const [theme, setTheme] = useState<ThemePreference>(() => loadThemePreference());
   const [cpuSpeed, setCpuSpeed] = useState<CpuSpeed>('normal');
@@ -190,8 +194,26 @@ export function App() {
     [game.fairness, seats],
   );
 
+  const handleRollWithMask = useCallback(
+    (holdMask: readonly boolean[]) => {
+      setPendingResume(null);
+      setPendingCpuHold(null);
+      setGame((prev) => {
+        const masked = setHoldMask(prev, holdMask, ruleset);
+        const next = rollDice(masked, ruleset);
+        if (next !== prev) {
+          setRollSequence((s) => s + 1);
+          setAnnouncement(`${activeSeat.name} rolled ${next.dice.join(', ')}.`);
+        }
+        return next;
+      });
+    },
+    [ruleset, activeSeat.name],
+  );
+
   const handleRoll = useCallback(() => {
     setPendingResume(null);
+    setPendingCpuHold(null);
     setGame((prev) => {
       const next = rollDice(prev, ruleset);
       if (next !== prev) {
@@ -279,7 +301,25 @@ export function App() {
     !lobbyOpen &&
     !customModalOpen &&
     !llmModalOpen &&
+    !shortcutsOpen &&
     pendingResume === null;
+
+  useKeyboardControls({
+    enabled: !lobbyOpen && !customModalOpen && !llmModalOpen && !shortcutsOpen,
+    isHumanTurn,
+    isGameFinished: game.status === 'finished',
+    diceCount: ruleset.diceCount,
+    rollsUsed: game.rollsUsed,
+    rollsRemaining,
+    config: ruleset,
+    legalCells,
+    focusedCell,
+    onToggleHold: handleToggleHold,
+    onRoll: handleRoll,
+    onFocusCell: setFocusedCell,
+    onScore: (catId, colIdx) => handleScore(catId, colIdx),
+    onToggleHelp: () => setShortcutsOpen((open) => !open),
+  });
 
   // Automated CPU & BYO LLM turn execution loop
   useEffect(() => {
@@ -360,7 +400,7 @@ export function App() {
               ...log.slice(0, 49),
             ]);
           }
-          setGame((prev) => setHoldMask(prev, decision.holdMask, ruleset));
+          setPendingCpuHold(decision.holdMask);
           const holdBeat = cpuSpeedRef.current === 'fast' ? 40 : 220;
           await new Promise<void>((resolve, reject) => {
             const timer = window.setTimeout(resolve, holdBeat);
@@ -374,9 +414,10 @@ export function App() {
             );
           });
           if (!cancelled && !signal.aborted) {
-            handleRoll();
+            handleRollWithMask(decision.holdMask);
           }
         } else {
+          setPendingCpuHold(null);
           handleScore(decision.categoryId, decision.columnIndex, decision.commentary);
         }
       } catch (err) {
@@ -388,9 +429,20 @@ export function App() {
 
     return () => {
       cancelled = true;
+      setPendingCpuHold(null);
       controller.abort();
     };
-  }, [game, ruleset, activeSeat, llmProfiles, isAiActive, handleRoll, handleScore, showToast]);
+  }, [
+    game,
+    ruleset,
+    activeSeat,
+    llmProfiles,
+    isAiActive,
+    handleRoll,
+    handleRollWithMask,
+    handleScore,
+    showToast,
+  ]);
 
   const handleResumeSaved = () => {
     if (!pendingResume) return;
@@ -419,6 +471,9 @@ export function App() {
 
   return (
     <div className="app-shell">
+      <a href="#main-table" className="skip-link">
+        Skip to dice and scorecard
+      </a>
       <header className="top-bar">
         <div className="brand">
           <h1 className="brand-title">Yacht</h1>
@@ -446,6 +501,14 @@ export function App() {
             onClick={() => setLlmModalOpen(true)}
           >
             LLM Settings{llmProfiles.length > 0 ? ` (${llmProfiles.length})` : ''}
+          </button>
+          <button
+            type="button"
+            className="btn-ghost btn-sm"
+            data-testid="shortcuts-btn"
+            onClick={() => setShortcutsOpen(true)}
+          >
+            Shortcuts (?)
           </button>
           <button
             type="button"
@@ -519,7 +582,7 @@ export function App() {
         onAnnounce={setAnnouncement}
       />
 
-      <main className="table-layout">
+      <main id="main-table" className="table-layout">
         <div className="active-banner" data-testid="active-turn-banner">
           <div className="turn-title-group">
             <span className="turn-title">
@@ -561,7 +624,7 @@ export function App() {
 
         <DiceTray
           dice={game.dice}
-          held={game.held}
+          held={pendingCpuHold ?? game.held}
           diceCount={ruleset.diceCount}
           dieSides={ruleset.dieSides}
           rollsUsed={game.rollsUsed}
@@ -631,6 +694,8 @@ export function App() {
           onSaveProfiles={handleSaveLlmProfiles}
         />
       )}
+
+      {shortcutsOpen && <ShortcutsModal open onClose={() => setShortcutsOpen(false)} />}
 
       {customModalOpen && (
         <CustomRulesetModal

@@ -20,3 +20,17 @@ CPU opponents must think off the main thread without janking the UI, work across
 ## Notes
 
 - Keep pure `chooseGreedyDecision` and `chooseEvDecision` importable directly in Vitest as well as inside `cpu.worker.ts`.
+- Added dedicated `tsconfig.worker.json` (`lib: ["ES2023", "WebWorker"]`) so `cpu.worker.ts` is strictly typechecked without colliding with DOM globals.
+- `cpu-ev` runs exact 1-step & 2-step DP over all 252 sorted 5d6 multisets and all 32 hold masks (~35ms per 2-roll turn in worker, 16.4 kB standalone worker chunk).
+
+Resolved: 2026-12-02, local `main`: `OpponentAgent` contract, `cpu-greedy` (all rulesets), exact 2-step 5d6 `cpu-ev`, Web Worker bridge with `AbortSignal` & Normal/Fast pacing, and simulation tests.
+
+## For the reviewer
+
+- **What:** `src/ai/types.ts`, `greedy.ts`, `ev.ts`, `cpu.worker.ts`, `workerClient.ts`, `cpu.test.ts`, `tsconfig.worker.json`, and automated CPU turn loop + Normal/Fast speed toggle in `src/App.tsx`.
+- **Check:** `src/ai/ev.ts:154-240` (exact 252-state multiset DP + upper-bonus & reservation heuristic), `src/ai/greedy.ts:129-175` (generalized frequency/straight holds for any `RulesetConfig`), `src/ai/workerClient.ts:55-96` (`AbortSignal` cancellation + pacing delay).
+- **Tested:** `npm run typecheck`, `npm run lint`, `npm run test:coverage` (35 passing including 4-seat Classic 13, 3-seat Maxi, Triple Column, and Custom 4d8 full games; 100% engine coverage), `npm run build`.
+- **On merge:** Local-only; M2 is complete.
+- **Left:** BYO LLM opponents & commentary feed (`byo-llm-opponents`).
+- Manual: none
+

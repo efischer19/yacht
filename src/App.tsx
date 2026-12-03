@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   computePlayerTotals,
   createGame,
@@ -10,6 +10,7 @@ import {
   hydrateRuleset,
   rollDice,
   scoreCategory,
+  setHoldMask,
   toggleHold,
   type CategoryId,
   type FairnessMode,
@@ -17,6 +18,7 @@ import {
   type RulesetConfig,
   type RulesetId,
 } from './engine';
+import { createWorkerCpuAgent, type CpuSpeed } from './ai/workerClient';
 import { CustomRulesetModal } from './components/CustomRulesetModal';
 import { DiceTray } from './components/DiceTray';
 import { GameOverModal } from './components/GameOverModal';
@@ -88,6 +90,11 @@ export function App() {
   const [focusedCell, setFocusedCell] = useState<FocusedCell | null>(null);
   const [announcement, setAnnouncement] = useState('');
   const [theme, setTheme] = useState<ThemePreference>(() => loadThemePreference());
+  const [cpuSpeed, setCpuSpeed] = useState<CpuSpeed>('normal');
+  const cpuSpeedRef = useRef<CpuSpeed>(cpuSpeed);
+  useEffect(() => {
+    cpuSpeedRef.current = cpuSpeed;
+  }, [cpuSpeed]);
 
   const ruleset: RulesetConfig = useMemo(
     () => hydrateRuleset(game.rulesetSpec),
@@ -131,6 +138,7 @@ export function App() {
 
   const activeSeat = seats[game.currentPlayerIndex] ?? seats[0]!;
   const isHumanTurn = activeSeat.controller.type === 'human';
+  const hasAnyCpu = seats.some((s) => s.controller.type !== 'human');
   const rollsRemaining = getRollsRemaining(game, ruleset);
   const totalRollsAvailable = getTotalRollsAvailable(game, ruleset);
   const legalCells = useMemo(() => getLegalScoreCells(game, ruleset), [game, ruleset]);
@@ -203,7 +211,7 @@ export function App() {
   );
 
   const handleScore = useCallback(
-    (categoryId: CategoryId, columnIndex: number) => {
+    (categoryId: CategoryId, columnIndex: number, commentary?: string) => {
       setPendingResume(null);
       setGame((prev) => {
         const result = scoreCategory(prev, ruleset, categoryId, columnIndex);
@@ -221,7 +229,7 @@ export function App() {
               ? ` Next up: ${nextSeat.name}.`
               : '';
         setAnnouncement(
-          `${activeSeat.name} scored ${result.entry.score} in ${label}${bonusNote}.${handoff}`,
+          `${activeSeat.name} scored ${result.entry.score} in ${label}${bonusNote}.${commentary ? ` "${commentary}"` : ''}${handoff}`,
         );
         setTurnLog((log) => [
           {
@@ -230,6 +238,7 @@ export function App() {
             seatName: activeSeat.name,
             kind: 'score',
             message: `Scored ${result.entry.score} in ${label}${bonusNote}`,
+            ...(commentary ? { commentary } : {}),
             timestamp: Date.now(),
           },
           ...log.slice(0, 49),
@@ -240,6 +249,83 @@ export function App() {
     },
     [ruleset, activeSeat.name, seats],
   );
+
+  const isAiActive =
+    game.status === 'playing' &&
+    !isHumanTurn &&
+    !lobbyOpen &&
+    !customModalOpen &&
+    pendingResume === null;
+
+  // Automated CPU turn execution loop (Worker Greedy & EV; LLM placeholder falls back to Greedy until Issue 7)
+  useEffect(() => {
+    if (!isAiActive) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    let cancelled = false;
+
+    const runStep = async () => {
+      try {
+        if (game.rollsUsed === 0) {
+          const initialDelay = cpuSpeedRef.current === 'fast' ? 50 : 280;
+          await new Promise<void>((resolve, reject) => {
+            const timer = window.setTimeout(resolve, initialDelay);
+            signal.addEventListener(
+              'abort',
+              () => {
+                window.clearTimeout(timer);
+                reject(new DOMException('Aborted', 'AbortError'));
+              },
+              { once: true },
+            );
+          });
+          if (!cancelled && !signal.aborted) {
+            handleRoll();
+          }
+          return;
+        }
+
+        const mode: 'greedy' | 'ev' =
+          activeSeat.controller.type === 'cpu-ev' && ruleset.isStandard ? 'ev' : 'greedy';
+        const agent = createWorkerCpuAgent(mode, () => cpuSpeedRef.current);
+        const decision = await agent.chooseAction(game, game.currentPlayerIndex, signal);
+        if (cancelled || signal.aborted) return;
+
+        if (decision.action === 'reroll') {
+          setGame((prev) => setHoldMask(prev, decision.holdMask, ruleset));
+          const holdBeat = cpuSpeedRef.current === 'fast' ? 40 : 220;
+          await new Promise<void>((resolve, reject) => {
+            const timer = window.setTimeout(resolve, holdBeat);
+            signal.addEventListener(
+              'abort',
+              () => {
+                window.clearTimeout(timer);
+                reject(new DOMException('Aborted', 'AbortError'));
+              },
+              { once: true },
+            );
+          });
+          if (!cancelled && !signal.aborted) {
+            handleRoll();
+          }
+        } else {
+          handleScore(decision.categoryId, decision.columnIndex, decision.commentary);
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+      }
+    };
+
+    void runStep();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [game, ruleset, activeSeat, isAiActive, handleRoll, handleScore]);
 
   const handleResumeSaved = () => {
     if (!pendingResume) return;
@@ -375,6 +461,16 @@ export function App() {
             )}
           </div>
           <div className="turn-right-group">
+            {hasAnyCpu && game.status === 'playing' && (
+              <button
+                type="button"
+                className="btn-ghost btn-sm"
+                data-testid="cpu-speed-toggle"
+                onClick={() => setCpuSpeed((prev) => (prev === 'normal' ? 'fast' : 'normal'))}
+              >
+                CPU: {cpuSpeed === 'fast' ? 'Fast' : 'Normal'}
+              </button>
+            )}
             <span className="turn-progress">
               Round {Math.min(game.roundIndex + 1, totalRounds)} of {totalRounds}
             </span>
@@ -402,7 +498,7 @@ export function App() {
           bankUnusedRolls={ruleset.bankUnusedRolls}
           isHumanTurn={isHumanTurn}
           isGameFinished={game.status === 'finished'}
-          isAiThinking={false}
+          isAiThinking={isAiActive}
           rollSequence={rollSequence}
           onToggleHold={handleToggleHold}
           onRoll={handleRoll}

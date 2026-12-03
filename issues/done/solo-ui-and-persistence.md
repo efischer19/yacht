@@ -20,3 +20,16 @@ Need a polished, responsive solo tabletop experience with inline SVG dice, live 
 ## Notes
 
 - Use semantic HTML, native `<dialog>` where appropriate, and WCAG AA+ contrast.
+- `Scorecard` is built from the start with sticky category column + multi-column + multi-seat support so Issue 5 slots right in.
+
+Resolved: 2026-12-02, local `main`: Inline SVG dice (d4/d6/d8/d10), responsive sticky Scorecard, SeedBar, CustomRulesetModal, theme toggle, and localStorage auto-save/resume.
+
+## For the reviewer
+
+- **What:** `src/components/DieSvg.tsx`, `DiceTray.tsx`, `Scorecard.tsx`, `SeedBar.tsx`, `CustomRulesetModal.tsx`, `src/hooks/usePersistence.ts`, `src/types/seats.ts`, tabletop CSS in `src/styles/app.css`, and `src/App.tsx`.
+- **Check:** `src/components/DieSvg.tsx` (inline SVG geometry for d4/d6/d8/d10), `src/components/Scorecard.tsx:66-165` (live score preview + Joker/Multi-Yacht badges + sticky column), `src/hooks/usePersistence.ts:46-95` (validated `yacht:saved-game:v1`).
+- **Tested:** `npm run typecheck`, `npm run lint`, `npm run test:coverage` (28 passing; 100% engine coverage), `npm run build`.
+- **On merge:** Local-only; M1 is feature-complete.
+- **Left:** Multi-seat lobby & turn loop (`multi-seat-lobby-and-turn-loop`).
+- Manual: none
+
